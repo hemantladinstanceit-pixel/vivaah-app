@@ -28,8 +28,16 @@ jobs:
         run: |
           rm -rf test
           cp main.dart lib/main.dart
-          cp pubspec.yaml pubspec.yaml.new && mv pubspec.yaml.new pubspec.yaml
           cp AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+
+      - name: Set minSdk to 24 (needed by WebView plugin)
+        run: |
+          for f in android/app/build.gradle android/app/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              sed -i -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 24/' "$f"
+              echo "== $f =="; grep -n "minSdk" "$f"
+            fi
+          done
 
       - run: flutter pub get
 
