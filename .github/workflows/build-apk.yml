@@ -39,6 +39,20 @@ jobs:
             fi
           done
 
+      - name: Force compileSdk 36 for all plugins
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/compilesdk.gradle <<'GRADLE'
+          gradle.beforeProject { p ->
+            p.afterEvaluate {
+              if (p.hasProperty('android')) {
+                p.android.compileSdkVersion 36
+              }
+            }
+          }
+          GRADLE
+          cat ~/.gradle/init.d/compilesdk.gradle
+
       - run: flutter pub get
 
       - run: flutter build apk --release
