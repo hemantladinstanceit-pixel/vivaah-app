@@ -6,17 +6,54 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
-const String kSiteUrl = 'https://vivaahmarriage.com/';
+const String kSiteUrl = 'https://www.vivaahmarriage.com/';
+const Color kBrand = Color(0xFF950045);
+
+/// Bottom navigation tabs. Edit labels / URLs here to change the menu.
+class AppTab {
+  const AppTab(this.label, this.icon, this.selectedIcon, this.url, this.path);
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final String url;
+  final String path;
+}
+
+const List<AppTab> kTabs = [
+  AppTab('Home', Icons.home_outlined, Icons.home,
+      'https://www.vivaahmarriage.com/dashboard', '/dashboard'),
+  AppTab('Stories', Icons.favorite_border, Icons.favorite,
+      'https://www.vivaahmarriage.com/success-stories', '/success-stories'),
+  AppTab('E-bulletin', Icons.menu_book_outlined, Icons.menu_book,
+      'https://www.vivaahmarriage.com/e-bulletin', '/e-bulletin'),
+  AppTab('Events', Icons.event_outlined, Icons.event,
+      'https://www.vivaahmarriage.com/events', '/events'),
+  AppTab('Contact', Icons.call_outlined, Icons.call,
+      'https://www.vivaahmarriage.com/contactus', '/contactus'),
+];
 
 /// JavaScript injected into every page after it loads.
-///  1) Pull-to-refresh (pull down from the top of the page to reload)
-///  2) Download helper for blob:/data: files (e.g. PDF made by the page)
+///  - app-like CSS (no tap flash, no text selection, hidden scrollbars)
+///  - pull-to-refresh
+///  - download helper for blob:/data: files
 const String kPageScripts = r'''
 (function () {
+  // ---------- 0) App-like CSS ----------
+  if (!document.getElementById('__vivaah_style')) {
+    var st = document.createElement('style');
+    st.id = '__vivaah_style';
+    st.textContent =
+      '*{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}' +
+      'body{-webkit-user-select:none;user-select:none}' +
+      'input,textarea,[contenteditable="true"]{-webkit-user-select:text;user-select:text}' +
+      '::-webkit-scrollbar{display:none}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+
   // ---------- 1) Pull to refresh ----------
   if (!window.__vivaahPtr) {
     window.__vivaahPtr = true;
@@ -26,7 +63,7 @@ const String kPageScripts = r'''
       'width:40px;height:40px;border-radius:50%;background:#fff;' +
       'box-shadow:0 2px 8px rgba(0,0,0,.35);z-index:2147483647;display:flex;' +
       'align-items:center;justify-content:center;font:bold 22px sans-serif;' +
-      'color:#b3262b;pointer-events:none;';
+      'color:#950045;pointer-events:none;';
     ind.textContent = '\u21BB';
     (document.body || document.documentElement).appendChild(ind);
 
@@ -103,6 +140,7 @@ const String kPageScripts = r'''
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   runApp(const VivaahApp());
 }
 
@@ -114,7 +152,10 @@ class VivaahApp extends StatelessWidget {
     return MaterialApp(
       title: 'Vivaah Marriage Bureau',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.red),
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: kBrand),
+      ),
       home: const WebShell(),
     );
   }
@@ -130,7 +171,13 @@ class WebShell extends StatefulWidget {
 class _WebShellState extends State<WebShell> {
   late final WebViewController _controller;
   int _progress = 0;
+  int _tabIndex = 0;
   DateTime? _lastBackPress;
+
+  bool _splashVisible = true;
+  bool _firstLoaded = false;
+  bool _minSplashDone = false;
+  bool _hasError = false;
 
   @override
   void initState() {
@@ -138,16 +185,40 @@ class _WebShellState extends State<WebShell> {
 
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.white)
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (p) {
             if (mounted) setState(() => _progress = p);
           },
+          onPageStarted: (_) {
+            if (mounted && _hasError) setState(() => _hasError = false);
+          },
           onPageFinished: (_) {
             _controller.runJavaScript(kPageScripts);
+            _firstLoaded = true;
+            _maybeHideSplash();
           },
-          // FIX 3: open map / phone / WhatsApp / mail links outside the
-          // WebView (Google Maps app, dialer, WhatsApp, etc.).
+          onUrlChange: (change) {
+            final uri = Uri.tryParse(change.url ?? '');
+            if (uri == null) return;
+            final i = _tabIndexForPath(uri.path);
+            if (i != -1 && i != _tabIndex && mounted) {
+              setState(() => _tabIndex = i);
+            }
+          },
+          onWebResourceError: (error) {
+            if (error.isForMainFrame ?? true) {
+              if (mounted) {
+                setState(() {
+                  _hasError = true;
+                  _splashVisible = false;
+                });
+              }
+            }
+          },
+          // Open map / phone / WhatsApp / social / document links outside
+          // the WebView.
           onNavigationRequest: (request) {
             final uri = Uri.tryParse(request.url);
             if (uri != null && _shouldOpenExternally(uri)) {
@@ -164,11 +235,53 @@ class _WebShellState extends State<WebShell> {
       )
       ..loadRequest(Uri.parse(kSiteUrl));
 
-    // FIX 1: enable <input type="file"> (image upload) inside the WebView.
-    // Without this handler Android WebView silently ignores the click.
+    // Enable <input type="file"> (image upload) inside the WebView.
     final platform = _controller.platform;
     if (platform is AndroidWebViewController) {
       platform.setOnShowFileSelector(_onShowFileSelector);
+    }
+
+    // Splash: show at least 1.2s, hide once the first page has loaded.
+    Future.delayed(const Duration(milliseconds: 1200), () {
+      _minSplashDone = true;
+      _maybeHideSplash();
+    });
+    // Safety: never keep the splash longer than 8 seconds.
+    Future.delayed(const Duration(seconds: 8), () {
+      if (mounted && _splashVisible) setState(() => _splashVisible = false);
+    });
+  }
+
+  void _maybeHideSplash() {
+    if (_firstLoaded && _minSplashDone && mounted && _splashVisible) {
+      setState(() => _splashVisible = false);
+    }
+  }
+
+  int _tabIndexForPath(String path) {
+    if (path.isEmpty || path == '/') return 0;
+    for (var i = 0; i < kTabs.length; i++) {
+      if (path.startsWith(kTabs[i].path)) return i;
+    }
+    return -1;
+  }
+
+  void _onTabTap(int i) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _tabIndex = i;
+      _hasError = false;
+    });
+    _controller.loadRequest(Uri.parse(kTabs[i].url));
+  }
+
+  Future<void> _retry() async {
+    setState(() => _hasError = false);
+    final url = await _controller.currentUrl();
+    if (url == null || url.startsWith('data:') || url.startsWith('about:')) {
+      await _controller.loadRequest(Uri.parse(kSiteUrl));
+    } else {
+      await _controller.reload();
     }
   }
 
@@ -185,11 +298,22 @@ class _WebShellState extends State<WebShell> {
       final host = uri.host.toLowerCase();
       final path = uri.path.toLowerCase();
 
-      // FIX 4: direct links to documents (PDF etc.) -> browser downloads them
+      // Direct links to documents (PDF etc.) -> browser downloads them
       const docExt = [
         '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip',
       ];
       if (docExt.any(path.endsWith)) return true;
+
+      // Social media -> their own apps
+      const socialHosts = [
+        'facebook.com', 'instagram.com', 'youtube.com', 'youtu.be',
+        'twitter.com', 'x.com', 'whatsapp.com', 't.me',
+      ];
+      for (final h in socialHosts) {
+        if (host == h || host.endsWith('.$h')) return true;
+      }
+
+      // Maps and WhatsApp links
       if (host == 'maps.google.com' ||
           host == 'maps.app.goo.gl' ||
           host == 'maps.apple.com' ||
@@ -289,8 +413,8 @@ class _WebShellState extends State<WebShell> {
     }
   }
 
-  // FIX 2: Android back button -> go back in the website, only exit
-  // when there is no more history (press twice to exit).
+  // Android back button -> go back in the website, only exit when there is
+  // no more history (press twice to exit).
   Future<void> _handleBack() async {
     if (await _controller.canGoBack()) {
       await _controller.goBack();
@@ -317,21 +441,146 @@ class _WebShellState extends State<WebShell> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
-        _handleBack();
-      },
-      child: Scaffold(
-        body: SafeArea(
-          child: Column(
-            children: [
-              if (_progress < 100)
-                LinearProgressIndicator(value: _progress / 100, minHeight: 3),
-              Expanded(child: WebViewWidget(controller: _controller)),
-            ],
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: kBrand,
+        statusBarIconBrightness: Brightness.light,
+        systemNavigationBarColor: Colors.white,
+        systemNavigationBarIconBrightness: Brightness.dark,
+      ),
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          _handleBack();
+        },
+        child: Scaffold(
+          backgroundColor: kBrand,
+          body: SafeArea(
+            bottom: false,
+            child: Stack(
+              children: [
+                Column(
+                  children: [
+                    SizedBox(
+                      height: 3,
+                      child: _progress < 100
+                          ? LinearProgressIndicator(
+                              value: _progress / 100,
+                              minHeight: 3,
+                              color: Colors.white,
+                              backgroundColor: kBrand,
+                            )
+                          : null,
+                    ),
+                    Expanded(
+                      child: Container(
+                        color: Colors.white,
+                        child: WebViewWidget(controller: _controller),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_hasError)
+                  Positioned.fill(child: _OfflineView(onRetry: _retry)),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    ignoring: !_splashVisible,
+                    child: AnimatedOpacity(
+                      opacity: _splashVisible ? 1 : 0,
+                      duration: const Duration(milliseconds: 300),
+                      child: const _SplashView(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
+          bottomNavigationBar: keyboardOpen
+              ? null
+              : NavigationBar(
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: _onTabTap,
+                  backgroundColor: Colors.white,
+                  indicatorColor: const Color(0x1F950045),
+                  height: 64,
+                  labelBehavior:
+                      NavigationDestinationLabelBehavior.alwaysShow,
+                  destinations: [
+                    for (final t in kTabs)
+                      NavigationDestination(
+                        icon: Icon(t.icon),
+                        selectedIcon: Icon(t.selectedIcon, color: kBrand),
+                        label: t.label,
+                      ),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SplashView extends StatelessWidget {
+  const _SplashView();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.white,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset('logo.png', width: 260),
+            const SizedBox(height: 24),
+            const SizedBox(
+              width: 28,
+              height: 28,
+              child: CircularProgressIndicator(strokeWidth: 3, color: kBrand),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OfflineView extends StatelessWidget {
+  const _OfflineView({required this.onRetry});
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.all(32),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.wifi_off_rounded, size: 72, color: kBrand),
+            const SizedBox(height: 16),
+            const Text(
+              'No internet connection',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Please check your connection and try again.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.black54),
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: onRetry,
+              style: FilledButton.styleFrom(backgroundColor: kBrand),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again'),
+            ),
+          ],
         ),
       ),
     );
