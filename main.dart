@@ -135,6 +135,51 @@ const String kPageScripts = r'''
     }, { passive: true });
   }
 
+  // ---------- 3) Login state detection ----------
+  if (!window.__vivaahAuth) {
+    window.__vivaahAuth = true;
+    function norm(t) { return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+    // The website shows its own bottom menu (Search / Matches / Like / Profile)
+    // only for logged-in members.
+    function hasMemberBar() {
+      try {
+        var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+        var n;
+        while ((n = w.nextNode())) {
+          if (norm(n.nodeValue) !== 'matches') continue;
+          var el = n.parentElement, depth = 0;
+          while (el && depth < 8) {
+            var cs = getComputedStyle(el);
+            if ((cs.position === 'fixed' || cs.position === 'sticky') && el.offsetHeight > 0) {
+              var t = norm(el.innerText);
+              if (t.indexOf('search') > -1 && t.indexOf('like') > -1 && t.indexOf('profile') > -1) return true;
+            }
+            el = el.parentElement; depth++;
+          }
+        }
+      } catch (e) {}
+      return false;
+    }
+    var sentIn = false;
+    function report() {
+      if (!sentIn && hasMemberBar()) { sentIn = true; VivaahAuth.postMessage('in'); }
+    }
+    report();
+    setTimeout(report, 1500);
+    setTimeout(report, 4000);
+    setInterval(report, 3000);
+    document.addEventListener('click', function (e) {
+      var el = e.target, depth = 0;
+      while (el && depth < 4) {
+        var t = norm(el.innerText || el.textContent);
+        if (t === 'log out' || t === 'logout' || t === 'sign out') {
+          sentIn = false; VivaahAuth.postMessage('out'); return;
+        }
+        el = el.parentElement; depth++;
+      }
+    }, true);
+  }
+
   // ---------- 2) blob:/data: downloads ----------
   if (!window.__vivaahDl) {
     window.__vivaahDl = true;
@@ -218,6 +263,7 @@ class _WebShellState extends State<WebShell> {
   int _tabIndex = 0;
   bool _loggedIn = false;
   bool _pendingLogin = false;
+  DateTime? _ignoreAuthUntil;
 
   @override
   void initState() {
@@ -246,7 +292,8 @@ class _WebShellState extends State<WebShell> {
           onUrlChange: (change) {
             final uri = Uri.tryParse(change.url ?? '');
             if (uri == null || !mounted) return;
-            final loggedIn = _loggedInForPath(uri.path);
+            var loggedIn = _loggedInForPath(uri.path);
+            if (loggedIn == true && _inAuthIgnoreWindow()) loggedIn = null;
             final i = _tabIndexForPath(uri.path);
             if ((loggedIn != null && loggedIn != _loggedIn) ||
                 (i != -1 && i != _tabIndex)) {
@@ -279,6 +326,10 @@ class _WebShellState extends State<WebShell> {
         ),
       )
       ..addJavaScriptChannel(
+        'VivaahAuth',
+        onMessageReceived: (m) => _onAuthMessage(m.message),
+      )
+      ..addJavaScriptChannel(
         'VivaahDownload',
         onMessageReceived: (m) => _onDownloadMessage(m.message),
       )
@@ -307,16 +358,32 @@ class _WebShellState extends State<WebShell> {
     }
   }
 
-  /// true  = member page (logged in), false = landing/login/logout page,
-  /// null  = public page (keep the current state).
+  bool _inAuthIgnoreWindow() =>
+      _ignoreAuthUntil != null && DateTime.now().isBefore(_ignoreAuthUntil!);
+
+  /// true  = member page (logged in)
+  /// false = logout page
+  /// null  = any other page (keep the current state, so a logged-in user
+  ///         never gets the pre-login bar back on Stories, Home, etc.)
   bool? _loggedInForPath(String rawPath) {
     final path = rawPath.toLowerCase();
-    if (path.isEmpty || path == '/') return false;
-    if (path.contains('logout') || path.contains('login')) return false;
+    if (path.contains('logout')) return false;
     for (final p in kMemberPaths) {
       if (path.startsWith(p)) return true;
     }
     return null;
+  }
+
+  /// Messages from the page: 'in' = member menu detected, 'out' = Log Out tapped.
+  void _onAuthMessage(String msg) {
+    if (!mounted) return;
+    if (msg == 'out') {
+      _ignoreAuthUntil = DateTime.now().add(const Duration(seconds: 6));
+      if (_loggedIn) setState(() => _loggedIn = false);
+    } else if (msg == 'in') {
+      if (_inAuthIgnoreWindow()) return;
+      if (!_loggedIn) setState(() => _loggedIn = true);
+    }
   }
 
   int _tabIndexForPath(String path) {
