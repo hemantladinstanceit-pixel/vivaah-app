@@ -13,6 +13,26 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 const String kSiteUrl = 'https://www.vivaahmarriage.com/';
 const Color kBrand = Color(0xFF950045);
 
+/// Bottom tabs shown BEFORE login. Edit labels / URLs here.
+class AppTab {
+  const AppTab(this.label, this.icon, this.selectedIcon, this.url, this.path);
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final String url;
+  final String path;
+}
+
+const List<AppTab> kTabs = [
+  AppTab('Home', Icons.home_outlined, Icons.home, kSiteUrl, '/'),
+  AppTab('Stories', Icons.favorite_border, Icons.favorite,
+      'https://www.vivaahmarriage.com/success-stories', '/success-stories'),
+  AppTab('E-bulletin', Icons.menu_book_outlined, Icons.menu_book,
+      'https://www.vivaahmarriage.com/e-bulletin', '/e-bulletin'),
+  AppTab('Contact', Icons.call_outlined, Icons.call,
+      'https://www.vivaahmarriage.com/contactus', '/contactus'),
+];
+
 /// Pages that only exist after login. When the user opens one of these,
 /// the app treats them as logged in and shows the bottom tab bar.
 /// Add more member-only paths here if needed.
@@ -195,6 +215,7 @@ class _WebShellState extends State<WebShell> {
   bool _firstLoaded = false;
   bool _minSplashDone = false;
   bool _hasError = false;
+  int _tabIndex = 0;
   bool _loggedIn = false;
   bool _pendingLogin = false;
 
@@ -226,8 +247,13 @@ class _WebShellState extends State<WebShell> {
             final uri = Uri.tryParse(change.url ?? '');
             if (uri == null || !mounted) return;
             final loggedIn = _loggedInForPath(uri.path);
-            if (loggedIn != null && loggedIn != _loggedIn) {
-              setState(() => _loggedIn = loggedIn);
+            final i = _tabIndexForPath(uri.path);
+            if ((loggedIn != null && loggedIn != _loggedIn) ||
+                (i != -1 && i != _tabIndex)) {
+              setState(() {
+                if (loggedIn != null) _loggedIn = loggedIn;
+                if (i != -1) _tabIndex = i;
+              });
             }
           },
           onWebResourceError: (error) {
@@ -291,6 +317,28 @@ class _WebShellState extends State<WebShell> {
       if (path.startsWith(p)) return true;
     }
     return null;
+  }
+
+  int _tabIndexForPath(String path) {
+    if (path.isEmpty || path == '/') return 0;
+    for (var i = 1; i < kTabs.length; i++) {
+      if (path.startsWith(kTabs[i].path)) return i;
+    }
+    return -1;
+  }
+
+  void _onTabTap(int i) {
+    // The last item is the Login (user icon) button.
+    if (i >= kTabs.length) {
+      _openLogin();
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _tabIndex = i;
+      _hasError = false;
+    });
+    _controller.loadRequest(Uri.parse(kTabs[i].url));
   }
 
   Future<void> _openLogin() async {
@@ -473,7 +521,7 @@ class _WebShellState extends State<WebShell> {
   @override
   Widget build(BuildContext context) {
     final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
-    final showLoginBar =
+    final showBar =
         !_loggedIn && !keyboardOpen && !_splashVisible && !_hasError;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -492,7 +540,7 @@ class _WebShellState extends State<WebShell> {
         child: Scaffold(
           backgroundColor: kBrand,
           body: SafeArea(
-            bottom: !showLoginBar,
+            bottom: !showBar,
             child: Stack(
               children: [
                 Column(
@@ -531,8 +579,30 @@ class _WebShellState extends State<WebShell> {
               ],
             ),
           ),
-          bottomNavigationBar:
-              showLoginBar ? _LoginBar(onLogin: _openLogin) : null,
+          bottomNavigationBar: !showBar
+              ? null
+              : NavigationBar(
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: _onTabTap,
+                  backgroundColor: Colors.white,
+                  indicatorColor: const Color(0x1F950045),
+                  height: 64,
+                  labelBehavior:
+                      NavigationDestinationLabelBehavior.alwaysShow,
+                  destinations: [
+                    for (final t in kTabs)
+                      NavigationDestination(
+                        icon: Icon(t.icon),
+                        selectedIcon: Icon(t.selectedIcon, color: kBrand),
+                        label: t.label,
+                      ),
+                    const NavigationDestination(
+                      icon: Icon(Icons.person_outline),
+                      selectedIcon: Icon(Icons.person, color: kBrand),
+                      label: 'Login',
+                    ),
+                  ],
+                ),
         ),
       ),
     );
@@ -597,43 +667,6 @@ class _OfflineView extends StatelessWidget {
               label: const Text('Try again'),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LoginBar extends StatelessWidget {
-  const _LoginBar({required this.onLogin});
-  final VoidCallback onLogin;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white,
-      elevation: 8,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: FilledButton.icon(
-              onPressed: onLogin,
-              style: FilledButton.styleFrom(
-                backgroundColor: kBrand,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              icon: const Icon(Icons.login),
-              label: const Text(
-                'Login',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
         ),
       ),
     );
