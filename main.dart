@@ -13,29 +13,6 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 const String kSiteUrl = 'https://www.vivaahmarriage.com/';
 const Color kBrand = Color(0xFF950045);
 
-/// Bottom navigation tabs. Edit labels / URLs here to change the menu.
-class AppTab {
-  const AppTab(this.label, this.icon, this.selectedIcon, this.url, this.path);
-  final String label;
-  final IconData icon;
-  final IconData selectedIcon;
-  final String url;
-  final String path;
-}
-
-const List<AppTab> kTabs = [
-  AppTab('Home', Icons.home_outlined, Icons.home,
-      'https://www.vivaahmarriage.com/dashboard', '/dashboard'),
-  AppTab('Stories', Icons.favorite_border, Icons.favorite,
-      'https://www.vivaahmarriage.com/success-stories', '/success-stories'),
-  AppTab('E-bulletin', Icons.menu_book_outlined, Icons.menu_book,
-      'https://www.vivaahmarriage.com/e-bulletin', '/e-bulletin'),
-  AppTab('Events', Icons.event_outlined, Icons.event,
-      'https://www.vivaahmarriage.com/events', '/events'),
-  AppTab('Contact', Icons.call_outlined, Icons.call,
-      'https://www.vivaahmarriage.com/contactus', '/contactus'),
-];
-
 /// Pages that only exist after login. When the user opens one of these,
 /// the app treats them as logged in and shows the bottom tab bar.
 /// Add more member-only paths here if needed.
@@ -44,6 +21,38 @@ const List<String> kMemberPaths = [
   '/likeshortlist',
   '/blurimagerequest',
 ];
+
+/// JavaScript that opens the website's own Login popup / page.
+/// Returns true if something was clicked.
+const String kOpenLoginJs = r'''
+(function () {
+  function txt(e) { return (e.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+  var el = document.querySelector(
+    '[data-bs-target*="ogin" i],[data-target*="ogin" i],' +
+    '[data-bs-target*="ignin" i],[data-target*="ignin" i],a[href*="login" i]');
+  if (!el) {
+    var list = document.querySelectorAll('a,button,[role="button"]');
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].closest && list[i].closest('form,.modal')) continue;
+      var t = txt(list[i]);
+      if (t === 'login' || t === 'log in' || t === 'sign in' || t === 'signin') {
+        el = list[i]; break;
+      }
+    }
+  }
+  if (el) { window.scrollTo(0, 0); el.click(); return true; }
+  var ids = ['#loginModal', '#login-modal', '#loginpopup', '#login', '#signin'];
+  for (var j = 0; j < ids.length; j++) {
+    var m = document.querySelector(ids[j]);
+    if (!m) continue;
+    try {
+      if (window.jQuery && jQuery.fn.modal) { jQuery(m).modal('show'); return true; }
+      if (window.bootstrap && bootstrap.Modal) { new bootstrap.Modal(m).show(); return true; }
+    } catch (e) {}
+  }
+  return false;
+})();
+''';
 
 /// JavaScript injected into every page after it loads.
 ///  - app-like CSS (no tap flash, no text selection, hidden scrollbars)
@@ -180,7 +189,6 @@ class WebShell extends StatefulWidget {
 class _WebShellState extends State<WebShell> {
   late final WebViewController _controller;
   int _progress = 0;
-  int _tabIndex = 0;
   DateTime? _lastBackPress;
 
   bool _splashVisible = true;
@@ -188,6 +196,7 @@ class _WebShellState extends State<WebShell> {
   bool _minSplashDone = false;
   bool _hasError = false;
   bool _loggedIn = false;
+  bool _pendingLogin = false;
 
   @override
   void initState() {
@@ -208,16 +217,18 @@ class _WebShellState extends State<WebShell> {
             _controller.runJavaScript(kPageScripts);
             _firstLoaded = true;
             _maybeHideSplash();
+            if (_pendingLogin) {
+              _pendingLogin = false;
+              _controller.runJavaScript(kOpenLoginJs);
+            }
           },
           onUrlChange: (change) {
             final uri = Uri.tryParse(change.url ?? '');
             if (uri == null || !mounted) return;
             final loggedIn = _loggedInForPath(uri.path);
-            final i = _tabIndexForPath(uri.path);
-            setState(() {
-              if (loggedIn != null) _loggedIn = loggedIn;
-              if (i != -1) _tabIndex = i;
-            });
+            if (loggedIn != null && loggedIn != _loggedIn) {
+              setState(() => _loggedIn = loggedIn);
+            }
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame ?? true) {
@@ -282,21 +293,17 @@ class _WebShellState extends State<WebShell> {
     return null;
   }
 
-  int _tabIndexForPath(String path) {
-    if (path.isEmpty || path == '/') return 0;
-    for (var i = 0; i < kTabs.length; i++) {
-      if (path.startsWith(kTabs[i].path)) return i;
-    }
-    return -1;
-  }
-
-  void _onTabTap(int i) {
+  Future<void> _openLogin() async {
     HapticFeedback.selectionClick();
-    setState(() {
-      _tabIndex = i;
-      _hasError = false;
-    });
-    _controller.loadRequest(Uri.parse(kTabs[i].url));
+    try {
+      final res = await _controller.runJavaScriptReturningResult(kOpenLoginJs);
+      if (res.toString().toLowerCase() == 'true') return;
+    } catch (e) {
+      debugPrint('Login open failed: $e');
+    }
+    // Login option not on this page -> go to the home page and try again.
+    _pendingLogin = true;
+    await _controller.loadRequest(Uri.parse(kSiteUrl));
   }
 
   Future<void> _retry() async {
@@ -466,7 +473,8 @@ class _WebShellState extends State<WebShell> {
   @override
   Widget build(BuildContext context) {
     final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
-    final showBar = _loggedIn && !keyboardOpen;
+    final showLoginBar =
+        !_loggedIn && !keyboardOpen && !_splashVisible && !_hasError;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: const SystemUiOverlayStyle(
@@ -484,7 +492,7 @@ class _WebShellState extends State<WebShell> {
         child: Scaffold(
           backgroundColor: kBrand,
           body: SafeArea(
-            bottom: !showBar,
+            bottom: !showLoginBar,
             child: Stack(
               children: [
                 Column(
@@ -523,25 +531,8 @@ class _WebShellState extends State<WebShell> {
               ],
             ),
           ),
-          bottomNavigationBar: !showBar
-              ? null
-              : NavigationBar(
-                  selectedIndex: _tabIndex,
-                  onDestinationSelected: _onTabTap,
-                  backgroundColor: Colors.white,
-                  indicatorColor: const Color(0x1F950045),
-                  height: 64,
-                  labelBehavior:
-                      NavigationDestinationLabelBehavior.alwaysShow,
-                  destinations: [
-                    for (final t in kTabs)
-                      NavigationDestination(
-                        icon: Icon(t.icon),
-                        selectedIcon: Icon(t.selectedIcon, color: kBrand),
-                        label: t.label,
-                      ),
-                  ],
-                ),
+          bottomNavigationBar:
+              showLoginBar ? _LoginBar(onLogin: _openLogin) : null,
         ),
       ),
     );
@@ -606,6 +597,43 @@ class _OfflineView extends StatelessWidget {
               label: const Text('Try again'),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LoginBar extends StatelessWidget {
+  const _LoginBar({required this.onLogin});
+  final VoidCallback onLogin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      elevation: 8,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: FilledButton.icon(
+              onPressed: onLogin,
+              style: FilledButton.styleFrom(
+                backgroundColor: kBrand,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: const Icon(Icons.login),
+              label: const Text(
+                'Login',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
         ),
       ),
     );
