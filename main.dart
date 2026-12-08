@@ -36,6 +36,15 @@ const List<AppTab> kTabs = [
       'https://www.vivaahmarriage.com/contactus', '/contactus'),
 ];
 
+/// Pages that only exist after login. When the user opens one of these,
+/// the app treats them as logged in and shows the bottom tab bar.
+/// Add more member-only paths here if needed.
+const List<String> kMemberPaths = [
+  '/dashboard',
+  '/likeshortlist',
+  '/blurimagerequest',
+];
+
 /// JavaScript injected into every page after it loads.
 ///  - app-like CSS (no tap flash, no text selection, hidden scrollbars)
 ///  - pull-to-refresh
@@ -178,6 +187,7 @@ class _WebShellState extends State<WebShell> {
   bool _firstLoaded = false;
   bool _minSplashDone = false;
   bool _hasError = false;
+  bool _loggedIn = false;
 
   @override
   void initState() {
@@ -201,11 +211,13 @@ class _WebShellState extends State<WebShell> {
           },
           onUrlChange: (change) {
             final uri = Uri.tryParse(change.url ?? '');
-            if (uri == null) return;
+            if (uri == null || !mounted) return;
+            final loggedIn = _loggedInForPath(uri.path);
             final i = _tabIndexForPath(uri.path);
-            if (i != -1 && i != _tabIndex && mounted) {
-              setState(() => _tabIndex = i);
-            }
+            setState(() {
+              if (loggedIn != null) _loggedIn = loggedIn;
+              if (i != -1) _tabIndex = i;
+            });
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame ?? true) {
@@ -256,6 +268,18 @@ class _WebShellState extends State<WebShell> {
     if (_firstLoaded && _minSplashDone && mounted && _splashVisible) {
       setState(() => _splashVisible = false);
     }
+  }
+
+  /// true  = member page (logged in), false = landing/login/logout page,
+  /// null  = public page (keep the current state).
+  bool? _loggedInForPath(String rawPath) {
+    final path = rawPath.toLowerCase();
+    if (path.isEmpty || path == '/') return false;
+    if (path.contains('logout') || path.contains('login')) return false;
+    for (final p in kMemberPaths) {
+      if (path.startsWith(p)) return true;
+    }
+    return null;
   }
 
   int _tabIndexForPath(String path) {
@@ -442,6 +466,7 @@ class _WebShellState extends State<WebShell> {
   @override
   Widget build(BuildContext context) {
     final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+    final showBar = _loggedIn && !keyboardOpen;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: const SystemUiOverlayStyle(
@@ -459,7 +484,7 @@ class _WebShellState extends State<WebShell> {
         child: Scaffold(
           backgroundColor: kBrand,
           body: SafeArea(
-            bottom: false,
+            bottom: !showBar,
             child: Stack(
               children: [
                 Column(
@@ -498,7 +523,7 @@ class _WebShellState extends State<WebShell> {
               ],
             ),
           ),
-          bottomNavigationBar: keyboardOpen
+          bottomNavigationBar: !showBar
               ? null
               : NavigationBar(
                   selectedIndex: _tabIndex,
